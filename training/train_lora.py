@@ -22,6 +22,17 @@ producing NaN loss (division by zero over zero unmasked tokens). Keeping
 this flag wired through, and in sync with prepare_mlx_data.py, is what
 fixes that.
 
+Also note the batch-size/grad-accumulation-steps defaults below: the first
+run at the correct --max-seq-length 4096 crashed with a Metal
+"Insufficient Memory" error at --batch-size 4 (peak activation memory for
+4096-token sequences at batch size 4 exceeded what a 32GB M2 Max can give
+the GPU in one step). --batch-size 1 with --grad-accumulation-steps 4
+gives the same effective batch size at a fraction of the peak memory. If
+you still hit an OOM at batch-size 1, the next lever is lowering
+prompts.MAX_SEQ_LENGTH itself (re-run prepare_mlx_data.py after changing
+it) -- the truncation logic there works at any budget, it'll just truncate
+eligibility text on more documents.
+
 Usage:
     python training/train_lora.py
 
@@ -49,10 +60,19 @@ def parse_args():
     p.add_argument("--adapter-path", default=str(HERE / "adapters" / "mistral-eligibility-v1"))
     p.add_argument("--fine-tune-type", default="lora", choices=["lora", "dora", "full"])
     p.add_argument("--num-layers", type=int, default=16)
-    p.add_argument("--batch-size", type=int, default=4)
+    p.add_argument("--batch-size", type=int, default=1,
+                    help="Kept small deliberately: at --max-seq-length 4096, "
+                         "--batch-size 4 caused a Metal out-of-memory crash on "
+                         "a 32GB M2 Max. Use --grad-accumulation-steps to "
+                         "recover a larger effective batch size instead of "
+                         "raising this.")
     p.add_argument("--iters", type=int, default=1000)
     p.add_argument("--learning-rate", type=float, default=1e-5)
-    p.add_argument("--grad-accumulation-steps", type=int, default=1)
+    p.add_argument("--grad-accumulation-steps", type=int, default=4,
+                    help="Effective batch size = --batch-size * this. Set to "
+                         "4 with batch-size 1 to match the effective batch "
+                         "size of the original (OOMing) batch-size-4 config, "
+                         "at a fraction of the peak memory.")
     p.add_argument("--max-seq-length", type=int, default=MAX_SEQ_LENGTH,
                     help="Must match prompts.MAX_SEQ_LENGTH -- that's what "
                          "prepare_mlx_data.py used to truncate eligibility "
