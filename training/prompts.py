@@ -1,8 +1,9 @@
 """
 Shared prompt definitions for the eligibility-extraction task, used by both
-the fine-tuning script (training/train_lora.py) and, later, the eval
-harness -- so the fine-tuned model is trained and evaluated against the
-exact same instruction it will see at inference time.
+the data-prep script (training/prepare_mlx_data.py) and the fine-tuning
+script (training/train_lora.py) -- and, later, the eval harness -- so the
+fine-tuned model is trained and evaluated against the exact same
+instruction it will see at inference time.
 
 This is a DIFFERENT prompt from the one in data/generate_gold_labels_deepseek.py.
 That one used forced tool-calling (DeepSeek/Claude producing a structured
@@ -13,6 +14,16 @@ schema itself matches prepare_finetune_dataset.py's canonicalized output
 (text blocks for criteria, not lists) -- keep these three files in sync if
 you change the schema.
 """
+
+BASE_MODEL_ID = "mistralai/Mistral-7B-Instruct-v0.3"
+
+# Must match what train_lora.py passes as --max-seq-length to mlx_lm.lora.
+# prepare_mlx_data.py truncates the ELIGIBILITY TEXT (never the assistant
+# completion) to fit inside this budget -- see that file for why: mlx_lm.lora
+# truncates from the right, which would otherwise cut off the assistant's
+# JSON completion on long documents and produce a NaN loss (division by
+# zero over zero unmasked tokens).
+MAX_SEQ_LENGTH = 4096
 
 EXTRACTION_SYSTEM_PROMPT = """You are a precise clinical trial data extractor. You extract \
 structured information ONLY from the exact text provided -- never use outside \

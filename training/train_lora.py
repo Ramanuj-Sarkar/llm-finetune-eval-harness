@@ -11,10 +11,21 @@ doesn't expose an equivalently stable importable low-level training API) --
 so it shells out to `mlx_lm.convert` and `mlx_lm.lora` rather than
 reimplementing what they already do well.
 
+Note the explicit --max-seq-length passed to mlx_lm.lora below: it must
+match prompts.MAX_SEQ_LENGTH, which is what prepare_mlx_data.py used to
+decide how much of each document's eligibility text to keep. The first run
+of this script did NOT pass --max-seq-length at all, silently falling back
+to mlx_lm.lora's default of 2048 -- since our chat template puts the
+assistant's JSON completion last, and mlx_lm.lora truncates from the
+right, long documents caused the completion to be truncated away entirely,
+producing NaN loss (division by zero over zero unmasked tokens). Keeping
+this flag wired through, and in sync with prepare_mlx_data.py, is what
+fixes that.
+
 Usage:
     python training/train_lora.py
 
-Requires: pip install "mlx-lm[train]"
+Requires: pip install "mlx-lm[train]" transformers
 The Mistral repo is gated on Hugging Face -- accept the license at
 huggingface.co/mistralai/Mistral-7B-Instruct-v0.3 and run
 `huggingface-cli login` before your first run.
@@ -26,13 +37,14 @@ import sys
 from pathlib import Path
 
 import prepare_mlx_data
+from prompts import BASE_MODEL_ID, MAX_SEQ_LENGTH
 
 HERE = Path(__file__).parent
 
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--base-model", default="mistralai/Mistral-7B-Instruct-v0.3")
+    p.add_argument("--base-model", default=BASE_MODEL_ID)
     p.add_argument("--quantized-model-dir", default=str(HERE / "mlx_model_4bit"))
     p.add_argument("--adapter-path", default=str(HERE / "adapters" / "mistral-eligibility-v1"))
     p.add_argument("--fine-tune-type", default="lora", choices=["lora", "dora", "full"])
@@ -41,6 +53,11 @@ def parse_args():
     p.add_argument("--iters", type=int, default=1000)
     p.add_argument("--learning-rate", type=float, default=1e-5)
     p.add_argument("--grad-accumulation-steps", type=int, default=1)
+    p.add_argument("--max-seq-length", type=int, default=MAX_SEQ_LENGTH,
+                    help="Must match prompts.MAX_SEQ_LENGTH -- that's what "
+                         "prepare_mlx_data.py used to truncate eligibility "
+                         "text, so the assistant completion is guaranteed "
+                         "to fit within this many tokens.")
     p.add_argument(
         "--skip-data-prep", action="store_true",
         help="Skip regenerating training/mlx_data/ (use once you've already "
@@ -56,6 +73,12 @@ def run(cmd: list) -> None:
 
 def main():
     args = parse_args()
+
+    if args.max_seq_length != MAX_SEQ_LENGTH:
+        print(f"WARNING: --max-seq-length ({args.max_seq_length}) does not match "
+              f"prompts.MAX_SEQ_LENGTH ({MAX_SEQ_LENGTH}) used by prepare_mlx_data.py. "
+              f"If you changed one, change the other, or you'll reintroduce the "
+              f"truncated-completion / NaN-loss bug this was fixed for.")
 
     if not args.skip_data_prep:
         prepare_mlx_data.main()
@@ -87,6 +110,7 @@ def main():
         "--iters", str(args.iters),
         "--learning-rate", str(args.learning_rate),
         "--grad-accumulation-steps", str(args.grad_accumulation_steps),
+        "--max-seq-length", str(args.max_seq_length),
         "--mask-prompt",
         "--grad-checkpoint",
     ])

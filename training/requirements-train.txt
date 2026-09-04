@@ -6,4 +6,9 @@
 # unresolved). MLX is Apple's own array framework built for the M-series
 # unified memory architecture, and mlx-lm ships a first-class LoRA/QLoRA
 # fine-tuning CLI (mlx_lm.lora) that train_lora.py wraps.
+#
+# transformers is used only for its tokenizer in prepare_mlx_data.py, to
+# measure and truncate eligibility text so the assistant JSON completion
+# always fits within MAX_SEQ_LENGTH (see that file's docstring for why).
 mlx-lm[train]>=0.19
+transformers>=4.42
