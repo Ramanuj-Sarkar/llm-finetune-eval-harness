@@ -1,0 +1,100 @@
+"""
+LoRA/QLoRA fine-tune of Mistral-7B-Instruct on the eligibility-extraction
+task, via MLX -- the Apple Silicon-native path (see prepare_mlx_data.py for
+why this replaced a transformers+peft+bitsandbytes approach: bitsandbytes
+has no working Apple Silicon backend, so that CUDA-oriented stack cannot
+run on this machine at all).
+
+This script is a thin orchestrator around mlx-lm's CLI tools, which are the
+documented, supported interface for this framework (unlike peft/trl, MLX
+doesn't expose an equivalently stable importable low-level training API) --
+so it shells out to `mlx_lm.convert` and `mlx_lm.lora` rather than
+reimplementing what they already do well.
+
+Usage:
+    python training/train_lora.py
+
+Requires: pip install "mlx-lm[train]"
+The Mistral repo is gated on Hugging Face -- accept the license at
+huggingface.co/mistralai/Mistral-7B-Instruct-v0.3 and run
+`huggingface-cli login` before your first run.
+"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+import prepare_mlx_data
+
+HERE = Path(__file__).parent
+
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--base-model", default="mistralai/Mistral-7B-Instruct-v0.3")
+    p.add_argument("--quantized-model-dir", default=str(HERE / "mlx_model_4bit"))
+    p.add_argument("--adapter-path", default=str(HERE / "adapters" / "mistral-eligibility-v1"))
+    p.add_argument("--fine-tune-type", default="lora", choices=["lora", "dora", "full"])
+    p.add_argument("--num-layers", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=4)
+    p.add_argument("--iters", type=int, default=1000)
+    p.add_argument("--learning-rate", type=float, default=1e-5)
+    p.add_argument("--grad-accumulation-steps", type=int, default=1)
+    p.add_argument(
+        "--skip-data-prep", action="store_true",
+        help="Skip regenerating training/mlx_data/ (use once you've already "
+             "run it and haven't changed data/train.jsonl or data/eval.jsonl)",
+    )
+    return p.parse_args()
+
+
+def run(cmd: list) -> None:
+    print(f"\n$ {' '.join(cmd)}")
+    subprocess.run(cmd, check=True)
+
+
+def main():
+    args = parse_args()
+
+    if not args.skip_data_prep:
+        prepare_mlx_data.main()
+
+    quantized_dir = Path(args.quantized_model_dir)
+    if not quantized_dir.exists():
+        # Quantize once and reuse -- this is the "QLoRA" half of the setup:
+        # the frozen base weights are 4-bit, only the LoRA adapter trains in
+        # full precision, which is what keeps this comfortably inside 32GB
+        # of unified memory.
+        run([
+            sys.executable, "-m", "mlx_lm.convert",
+            "--hf-path", args.base_model,
+            "--mlx-path", str(quantized_dir),
+            "-q",
+        ])
+    else:
+        print(f"Using existing quantized model at {quantized_dir}")
+
+    run([
+        sys.executable, "-m", "mlx_lm.lora",
+        "--model", str(quantized_dir),
+        "--train",
+        "--data", str(HERE / "mlx_data"),
+        "--adapter-path", args.adapter_path,
+        "--fine-tune-type", args.fine_tune_type,
+        "--num-layers", str(args.num_layers),
+        "--batch-size", str(args.batch_size),
+        "--iters", str(args.iters),
+        "--learning-rate", str(args.learning_rate),
+        "--grad-accumulation-steps", str(args.grad_accumulation_steps),
+        "--mask-prompt",
+        "--grad-checkpoint",
+    ])
+
+    print(f"\nAdapter saved to {args.adapter_path}")
+    print("Next: mlx_lm.fuse to merge the adapter into a standalone model, "
+          "or load base model + adapter directly for the eval harness.")
+
+
+if __name__ == "__main__":
+    main()

@@ -15,3 +15,7 @@ data/*.jsonl
 
 # macOS
 .DS_Store
+# Generated MLX training artifacts -- regenerate via training/train_lora.py
+training/mlx_data/
+training/mlx_model_4bit/
+training/adapters/

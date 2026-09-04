@@ -1,0 +1,9 @@
+# Fine-tuning dependencies for Apple Silicon (MLX).
+#
+# This replaces an earlier transformers+peft+bitsandbytes+trl draft: that
+# CUDA-oriented stack cannot run here because bitsandbytes has no supported
+# Apple Silicon backend (bitsandbytes-foundation/bitsandbytes#252, open and
+# unresolved). MLX is Apple's own array framework built for the M-series
+# unified memory architecture, and mlx-lm ships a first-class LoRA/QLoRA
+# fine-tuning CLI (mlx_lm.lora) that train_lora.py wraps.
+mlx-lm[train]>=0.19
