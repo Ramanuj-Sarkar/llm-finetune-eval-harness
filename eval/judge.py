@@ -55,7 +55,7 @@ If the source has no criteria for a section, an empty extraction for it is perfe
 Splitting or merging criteria differently from how you would is NOT an error as long as \
 the content is preserved.
 
-Also list any scalar fields (min_age, max_age, sex, healthy_volunteers_accepted) that \
+Also list any scalar fields (min_age, max_age, sex) that \
 contradict the source text. A value of null is correct when the text does not state it.
 
 Respond with ONLY this JSON object:

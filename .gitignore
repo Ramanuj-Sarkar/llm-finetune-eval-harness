@@ -11,6 +11,7 @@ venv/
 .env
 *.local
 data/*.jsonl
+eval/results
 
 
 # macOS

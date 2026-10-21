@@ -9,11 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 TEST_PATH = ROOT / "training" / "mlx_data" / "test.jsonl"
 TRAIN_PATH = ROOT / "training" / "mlx_data" / "train.jsonl"
 QUANTIZED_MODEL_DIR = ROOT / "training" / "mlx_model_4bit"
-ADAPTER_PATH = ROOT / "training" / "adapters" / "mistral-eligibility-v1"
+ADAPTER_PATH = ROOT / "training" / "adapters" / "mistral-eligibility-v2"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 
 ARMS = ["base", "fewshot", "finetuned"]
-SCALAR_FIELDS = ["min_age", "max_age", "sex", "healthy_volunteers_accepted"]
+SCALAR_FIELDS = ["min_age", "max_age", "sex"]
 TEXT_FIELDS = ["inclusion_criteria_text", "exclusion_criteria_text"]
 ALL_FIELDS = SCALAR_FIELDS + TEXT_FIELDS
 
@@ -84,20 +84,27 @@ def _find_json_object(text: str):
     return None
 
 
-def parse_prediction(raw: str):
+_BAD_ESCAPE_RE = re.compile(r'\\(?!["\\/bfnrtu])')
+
+
+def parse_prediction(raw: str, repair: bool = False):
     """Returns (obj_or_None, status). status is 'strict' (the whole output is
     one JSON object, as instructed), 'lenient' (a JSON object was recoverable
-    from surrounding prose / code fences -- a format violation), or 'invalid'."""
+    from surrounding prose / code fences -- a format violation), or 'invalid'.
+    With repair=True, invalid backslash escapes (e.g. a copied '\\%' from the
+    source text) are fixed before giving up; a repaired parse is 'lenient'."""
     text = (raw or "").strip()
-    try:
-        obj = json.loads(text)
+    texts = [text] + ([_BAD_ESCAPE_RE.sub(r"\\\\", text)] if repair else [])
+    for n, t in enumerate(texts):
+        try:
+            obj = json.loads(t)
+            if isinstance(obj, dict):
+                return obj, ("strict" if n == 0 else "lenient")
+        except json.JSONDecodeError:
+            pass
+        obj = _find_json_object(t)
         if isinstance(obj, dict):
-            return obj, "strict"
-    except json.JSONDecodeError:
-        pass
-    obj = _find_json_object(text)
-    if isinstance(obj, dict):
-        return obj, "lenient"
+            return obj, "lenient"
     return None, "invalid"
 
 
@@ -109,8 +116,6 @@ def schema_ok(obj) -> bool:
         (obj["min_age"] is None or isinstance(obj["min_age"], str))
         and (obj["max_age"] is None or isinstance(obj["max_age"], str))
         and obj["sex"] in ("ALL", "FEMALE", "MALE")
-        and (obj["healthy_volunteers_accepted"] is None
-             or isinstance(obj["healthy_volunteers_accepted"], bool))
         and isinstance(obj["inclusion_criteria_text"], str)
         and isinstance(obj["exclusion_criteria_text"], str)
     )

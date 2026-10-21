@@ -66,7 +66,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--base-model", default=BASE_MODEL_ID)
     p.add_argument("--quantized-model-dir", default=str(HERE / "mlx_model_4bit"))
-    p.add_argument("--adapter-path", default=str(HERE / "adapters" / "mistral-eligibility-v1"))
+    p.add_argument("--adapter-path", default=str(HERE / "adapters" / "mistral-eligibility-v2"))
     p.add_argument("--fine-tune-type", default="lora", choices=["lora", "dora", "full"])
     p.add_argument("--num-layers", type=int, default=16)
     p.add_argument("--batch-size", type=int, default=1,

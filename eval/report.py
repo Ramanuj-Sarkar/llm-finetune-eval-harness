@@ -17,7 +17,7 @@ import numpy as np
 
 from common import (ARMS, RESULTS_DIR, load_predictions, load_test, parse_prediction)
 from judge import cache_key, load_cache
-from metrics import score_example
+from metrics import score_example, score_example_content
 
 N_BOOT = 2000
 rng = np.random.default_rng(0)
@@ -26,7 +26,7 @@ FORMAT_ROWS = [("json_strict", "Valid JSON, nothing else (strict)"),
                ("json_lenient", "JSON recoverable (lenient)"),
                ("schema_ok", "Strict + exact schema")]
 FIELD_ROWS = [("min_age", "min_age exact"), ("max_age", "max_age exact"),
-              ("sex", "sex exact"), ("healthy_volunteers_accepted", "healthy_volunteers exact")]
+              ("sex", "sex exact")]
 TEXT_ROWS = [("inclusion_tok_f1", "Inclusion token-F1"), ("exclusion_tok_f1", "Exclusion token-F1"),
              ("inclusion_line_f1", "Inclusion criterion-F1"), ("exclusion_line_f1", "Exclusion criterion-F1"),
              ("inclusion_ungrounded", "Inclusion ungrounded lines (lower=better)"),
@@ -91,6 +91,8 @@ def main():
 
     rows = {a: [score_example(preds[a][i]["raw"], items[i]["gold"], items[i]["source"]) for i in idxs]
             for a in arms}
+    rows_c = {a: [score_example_content(preds[a][i]["raw"], items[i]["gold"], items[i]["source"]) for i in idxs]
+              for a in arms}
     cache = load_cache()
 
     # judge scores per arm (None where unparseable / not yet judged)
@@ -119,7 +121,7 @@ def main():
     metric_table("Scalar fields (exact match)", FIELD_ROWS)
     metric_table("Free-text criteria vs. gold labels", TEXT_ROWS)
 
-    md.append("## Composite (mean of 4 scalar exacts + 2 criterion-F1s; unparseable output = 0)\n\n"
+    md.append("## Composite (mean of 3 scalar exacts + 2 criterion-F1s; unparseable output = 0)\n\n"
               + table(["Arm", "Composite"], [[a, fmt(*boot_ci([r["composite"] for r in rows[a]]))] for a in arms])
               + "\n")
 
@@ -133,6 +135,37 @@ def main():
     if diffs:
         md.append("## Paired differences in composite\n\n"
                   + table(["Comparison", "Mean diff [95% CI]", "CI excludes 0"], diffs) + "\n")
+
+    # content-only view
+    md.append(
+        "## Content-only view\n\n"
+        "Scores *what was extracted* after forgiving format deviations: JSON is recovered from prose or "
+        "invalid escapes, list-valued criteria are joined into lines, the string `\"null\"` counts as null "
+        "and ages compare as number+unit (`18` == `18 years`). The strict tables above remain the measure of "
+        "format reliability. (This view was added after inspecting the v1 results, where format failures "
+        "and gold-label artifacts were hiding content quality; see the cleaning notes in the README.)\n")
+    cspec = [("min_age", "min_age exact"), ("max_age", "max_age exact"), ("sex", "sex exact"),
+             ("inclusion_tok_f1", "Inclusion token-F1"), ("exclusion_tok_f1", "Exclusion token-F1"),
+             ("inclusion_line_f1", "Inclusion criterion-F1"), ("exclusion_line_f1", "Exclusion criterion-F1"),
+             ("inclusion_ungrounded", "Inclusion ungrounded lines (lower=better)"),
+             ("exclusion_ungrounded", "Exclusion ungrounded lines (lower=better)"),
+             ("composite_content", "Composite (content view)")]
+    ctr = []
+    for key, label in cspec:
+        ctr.append([label] + [fmt(*boot_ci([x[key] for x in rows_c[a]]), pct=(key != "composite_content"))
+                              for a in arms])
+    ctr.append(["Parseable output (after repair)"] + [fmt(*boot_ci([x["parsed"] for x in rows_c[a]]), pct=True)
+                                                       for a in arms])
+    md.append(table(["Metric"] + arms, ctr) + "\n")
+    cc = {a: [x["composite_content"] for x in rows_c[a]] for a in arms}
+    cd = []
+    for hi, lo in [("finetuned", "fewshot"), ("finetuned", "base"), ("fewshot", "base")]:
+        if hi in arms and lo in arms:
+            mm, l, h = paired_diff(cc[hi], cc[lo])
+            cd.append([f"{hi} - {lo}", f"{mm:+.3f} [{l:+.3f}, {h:+.3f}]", "yes" if (l > 0 or h < 0) else "no"])
+    if cd:
+        md.append("Paired differences, content-view composite:\n\n"
+                  + table(["Comparison", "Mean diff [95% CI]", "CI excludes 0"], cd) + "\n")
 
     # judge
     jrows, pool_j, pool_m = [], [], []
@@ -188,18 +221,19 @@ def main():
     (RESULTS_DIR / "RESULTS.md").write_text("\n".join(md))
 
     keys = list(rows[arms[0]][0])
+    ckeys = list(rows_c[arms[0]][0])
     with open(RESULTS_DIR / "per_example.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["idx", "arm"] + keys)
+        w.writerow(["idx", "arm"] + keys + ["content_" + k for k in ckeys])
         for a in arms:
-            for i, r in zip(idxs, rows[a]):
-                w.writerow([i, a] + [r[k] for k in keys])
+            for i, r, rc in zip(idxs, rows[a], rows_c[a]):
+                w.writerow([i, a] + [r[k] for k in keys] + [rc[k] for k in ckeys])
 
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        labels = ["min_age", "max_age", "sex", "healthy_volunteers_accepted",
+        labels = ["min_age", "max_age", "sex",
                   "inclusion_line_f1", "exclusion_line_f1", "composite"]
         x = np.arange(len(labels))
         wdt = 0.8 / len(arms)

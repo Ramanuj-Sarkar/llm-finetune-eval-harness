@@ -2,7 +2,7 @@
 
 Per example, per arm:
   json_strict / json_lenient / schema_ok   -- output-format reliability
-  min_age, max_age, sex, healthy_volunteers_accepted
+  min_age, max_age, sex
                                            -- exact match after light normalization
   <field>_tok_f1                           -- bag-of-tokens F1 over the whole text field
   <field>_line_p / _line_r / _line_f1      -- criterion-level: predicted vs gold
@@ -11,7 +11,7 @@ Per example, per arm:
                                               by the source text (token recall < 0.8):
                                               a cheap hallucination detector that doesn't
                                               depend on the gold labels at all
-  composite                                -- mean of the 4 scalar exacts and the 2
+  composite                                -- mean of the 3 scalar exacts and the 2
                                               line-F1s (unparseable output scores 0)
 
 Gold labels come from DeepSeek, so "line" metrics measure agreement with that
@@ -139,5 +139,69 @@ def score_example(raw: str, gold: dict, source: str) -> dict:
     row["composite"] = (
         sum(row[f] for f in SCALAR_FIELDS)
         + row["inclusion_line_f1"] + row["exclusion_line_f1"]
-    ) / 6
+    ) / (len(SCALAR_FIELDS) + 2)
+    return row
+
+
+# ---------------------------------------------------------------------------
+# CONTENT-ONLY VIEW (added after inspecting the first results)
+#
+# The strict metrics above punish format deviations as if they were content
+# errors (e.g. a model that returns criteria as a JSON list scores 0 F1 even
+# if every criterion is right), and the gold labels contain artifacts: the
+# literal STRING "null" in age fields, and ages written both as "18" and
+# "18 years". This view scores *what was extracted* after forgiving those:
+#   * JSON recovered from prose/fences and invalid backslash escapes repaired
+#   * criteria given as a list are joined into "- " lines
+#   * "null"/"none"/"" strings are treated as null (in gold and prediction)
+#   * ages compare as number+unit ("18" == "18 years")
+# The strict metrics remain the measure of format reliability.
+# ---------------------------------------------------------------------------
+_AGE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(?:years?|yrs?|y)?$")
+
+
+def _null(v):
+    if v is None:
+        return None
+    if isinstance(v, str) and v.strip().lower() in ("", "null", "none", "n/a"):
+        return None
+    return v
+
+
+def norm_age(v):
+    v = _null(v)
+    if v is None:
+        return None
+    s = re.sub(r"\s+", " ", str(v).strip().lower())
+    m = _AGE_RE.match(s)
+    return (m.group(1), "years") if m else s
+
+
+def coerce_text(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, list):
+        return "\n".join("- " + _BULLET_RE.sub("", str(x)).strip() for x in v if str(x).strip())
+    return v if isinstance(v, str) else str(v)
+
+
+def score_example_content(raw: str, gold: dict, source: str) -> dict:
+    obj, _ = parse_prediction(raw, repair=True)
+    p = obj if isinstance(obj, dict) else {}
+    ok = obj is not None
+    row = {"parsed": float(ok)}
+    row["min_age"] = float(ok and norm_age(p.get("min_age")) == norm_age(gold.get("min_age")))
+    row["max_age"] = float(ok and norm_age(p.get("max_age")) == norm_age(gold.get("max_age")))
+    row["sex"] = float(ok and norm_scalar(p.get("sex")) == norm_scalar(gold.get("sex")))
+    for f in TEXT_FIELDS:
+        short = f.replace("_criteria_text", "")
+        pred_text = coerce_text(p.get(f)) if ok else ""
+        gold_text = coerce_text(gold.get(f))
+        row[f"{short}_tok_f1"] = token_f1(pred_text, gold_text) if ok else 0.0
+        pr, rc, fl = line_prf(pred_text, gold_text) if ok else (0.0, 0.0, 0.0)
+        row[f"{short}_line_p"], row[f"{short}_line_r"], row[f"{short}_line_f1"] = pr, rc, fl
+        row[f"{short}_ungrounded"] = ungrounded_fraction(pred_text, source) if ok else None
+    row["composite_content"] = (
+        row["min_age"] + row["max_age"] + row["sex"]
+        + row["inclusion_line_f1"] + row["exclusion_line_f1"]) / 5
     return row

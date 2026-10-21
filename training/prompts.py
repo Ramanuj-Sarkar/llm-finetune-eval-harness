@@ -15,6 +15,8 @@ schema itself matches prepare_finetune_dataset.py's canonicalized output
 you change the schema.
 """
 
+import re
+
 BASE_MODEL_ID = "mistralai/Mistral-7B-Instruct-v0.3"
 
 # Must match what train_lora.py passes as --max-seq-length to mlx_lm.lora.
@@ -42,13 +44,22 @@ empty string (for text fields). Respond with ONLY a single JSON object matching 
 this schema, with no explanation, no markdown code fences, and no text before or after it:
 
 {
-  "min_age": string or null,
-  "max_age": string or null,
+  "min_age": string or null (e.g. "18 years"),
+  "max_age": string or null (e.g. "65 years"),
   "sex": "ALL" | "FEMALE" | "MALE",
-  "healthy_volunteers_accepted": boolean or null,
   "inclusion_criteria_text": string (one criterion per line, prefixed with "- "),
   "exclusion_criteria_text": string (one criterion per line, prefixed with "- ")
 }"""
+
+
+def unescape_markdown(text: str) -> str:
+    """Undo CommonMark backslash escapes (\\< \\> \\% \\* ...) that
+    ClinicalTrials.gov leaves in eligibility text. Applied to training/eval
+    inputs by data/prepare_finetune_dataset.py -- call it on any new text you
+    send to the model, and keep it identical to that file's copy. Leaving the
+    escapes in caused the model to copy things like `\\%` into its JSON
+    output, which is an invalid JSON escape and broke parsing."""
+    return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", text)
 
 
 def build_instruction_prompt(eligibility_text: str) -> str:
