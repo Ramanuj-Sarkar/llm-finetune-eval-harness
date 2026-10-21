@@ -23,7 +23,7 @@ and divides by their count).
 
 The fix here is to truncate the ELIGIBILITY TEXT itself -- using the real
 tokenizer, per example -- to whatever's left of a fixed MAX_SEQ_LENGTH
-token budget after accounting for the fixed system prompt, the user-prompt
+token budget after accounting for the fixed instructions, the user-prompt
 scaffolding, and that specific example's assistant JSON. That guarantees
 the assistant completion always survives mlx_lm.lora's truncation,
 regardless of how long any one document's eligibility text is.
@@ -34,6 +34,14 @@ validation-loss checkpointing) and test.jsonl (kept completely untouched
 during training -- this is what the eval harness will use for the real
 base-vs-fine-tuned comparison).
 
+SECOND FIX -- system prompt removed: the NaN persisted after the truncation fix
+because Mistral-7B-Instruct-v0.3's chat template drops the system message
+unless the user turn is last. mlx_lm's prompt mask offset (computed from
+messages[:-1]) therefore overshot the real assistant start by ~213 tokens,
+leaving ~27% of examples with zero trainable tokens. Instructions now live
+in the user turn (prompts.build_instruction_prompt), and check_mask_integrity
+verifies this before any data is written.
+
 Output: training/mlx_data/{train,valid,test}.jsonl
 """
 
@@ -43,7 +51,7 @@ from pathlib import Path
 
 from transformers import AutoTokenizer
 
-from prompts import EXTRACTION_SYSTEM_PROMPT, build_user_prompt, MAX_SEQ_LENGTH, BASE_MODEL_ID
+from prompts import build_instruction_prompt, MAX_SEQ_LENGTH, BASE_MODEL_ID
 
 random.seed(0)
 
@@ -85,8 +93,7 @@ def to_chat_example(record: dict, tok) -> tuple:
     assistant_content = json.dumps(record["output"], indent=2)
 
     fixed_overhead = (
-        count_tokens(tok, EXTRACTION_SYSTEM_PROMPT)
-        + count_tokens(tok, build_user_prompt(""))  # scaffolding minus the eligibility text
+        count_tokens(tok, build_instruction_prompt(""))  # instructions + scaffolding minus the eligibility text
         + count_tokens(tok, assistant_content)
         + TEMPLATE_OVERHEAD_TOKENS
     )
@@ -99,12 +106,41 @@ def to_chat_example(record: dict, tok) -> tuple:
 
     example = {
         "messages": [
-            {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
-            {"role": "user", "content": build_user_prompt(input_text)},
+            {"role": "user", "content": build_instruction_prompt(input_text)},
             {"role": "assistant", "content": assistant_content},
         ]
     }
     return example, was_truncated
+
+
+def _ids(x):
+    return x["input_ids"] if hasattr(x, "keys") else x
+
+
+def check_mask_integrity(examples: list, tok, name: str, max_seq_length: int = MAX_SEQ_LENGTH) -> None:
+    """Replicate mlx_lm.lora's --mask-prompt logic and fail fast if it would
+    mis-mask. mlx_lm computes offset = len(template(messages[:-1], add_generation_prompt=True))
+    and trains on tokens after it in template(messages). That is only valid if
+    the prefix tokens are an exact prefix of the full sequence. We verify that,
+    and that every example keeps its whole completion within max_seq_length
+    (otherwise loss is 0/0 = NaN or the completion is partly untrained)."""
+    bad_prefix = bad_len = 0
+    for ex in examples:
+        msgs = ex["messages"]
+        full = _ids(tok.apply_chat_template(msgs, tokenize=True))
+        prefix = _ids(tok.apply_chat_template(msgs[:-1], tokenize=True, add_generation_prompt=True))
+        if list(full[:len(prefix)]) != list(prefix):
+            bad_prefix += 1
+        if len(full) > max_seq_length or len(full) - len(prefix) <= 0:
+            bad_len += 1
+    if bad_prefix or bad_len:
+        raise SystemExit(
+            f"MASK INTEGRITY CHECK FAILED on {name}: {bad_prefix} examples where the "
+            f"prompt-prefix tokens are not a prefix of the full sequence, {bad_len} examples "
+            f"with no/oversized completion (of {len(examples)}). Training would produce "
+            f"NaN or partially-masked loss. Fix the prompt/template/token budget first."
+        )
+    print(f"  mask integrity OK on {name} ({len(examples)} examples)")
 
 
 def load_jsonl(path: Path) -> list:
@@ -135,6 +171,7 @@ def main():
             ex, was_truncated = to_chat_example(r, tok)
             examples.append(ex)
             truncated_count += int(was_truncated)
+        check_mask_integrity(examples, tok, name)
         write_jsonl(OUT_DIR / f"{name}.jsonl", examples)
         print(f"{name}: {len(examples)} examples, {truncated_count} had eligibility text "
               f"truncated to fit MAX_SEQ_LENGTH={MAX_SEQ_LENGTH} "

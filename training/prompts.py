@@ -25,7 +25,16 @@ BASE_MODEL_ID = "mistralai/Mistral-7B-Instruct-v0.3"
 # zero over zero unmasked tokens).
 MAX_SEQ_LENGTH = 4096
 
-EXTRACTION_SYSTEM_PROMPT = """You are a precise clinical trial data extractor. You extract \
+# NOTE: there is deliberately NO system message. Mistral-7B-Instruct-v0.3's
+# chat template only renders a system message when the user turn is the LAST
+# message in the list. mlx_lm.lora computes its prompt-mask offset from
+# messages[:-1] (user turn last -> system prompt rendered), but tokenizes the
+# full conversation (assistant last -> system prompt silently DROPPED). The
+# offset then overshoots the real assistant start by the length of the
+# system prompt (~213 tokens here): short completions end up with zero
+# trainable tokens (0/0 = NaN loss) and long ones are only partially trained.
+# Putting the instructions in the user turn avoids the mismatch entirely.
+EXTRACTION_INSTRUCTIONS = """You are a precise clinical trial data extractor. You extract \
 structured information ONLY from the exact text provided -- never use outside \
 medical knowledge to infer, complete, or correct anything. If a field is not \
 explicitly stated in the text, its value must be null (for scalars) or an \
@@ -42,10 +51,17 @@ this schema, with no explanation, no markdown code fences, and no text before or
 }"""
 
 
-def build_user_prompt(eligibility_text: str) -> str:
+def build_instruction_prompt(eligibility_text: str) -> str:
+    """The single user-turn prompt used for training AND evaluation."""
     return (
+        f"{EXTRACTION_INSTRUCTIONS}\n\n"
         "Extract eligibility fields from this clinical trial text. "
         "Preserve specific clinical detail (lab values, dosages, time windows) "
         "rather than summarizing it away.\n\n"
         f"Eligibility text:\n\"\"\"\n{eligibility_text}\n\"\"\""
     )
+
+
+def build_messages(eligibility_text: str) -> list:
+    """Chat messages for inference/eval (no assistant turn)."""
+    return [{"role": "user", "content": build_instruction_prompt(eligibility_text)}]

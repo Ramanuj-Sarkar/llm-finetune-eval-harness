@@ -33,6 +33,13 @@ prompts.MAX_SEQ_LENGTH itself (re-run prepare_mlx_data.py after changing
 it) -- the truncation logic there works at any budget, it'll just truncate
 eligibility text on more documents.
 
+SECOND ROOT CAUSE of the NaN (found after the truncation fix): Mistral's chat
+template drops system messages unless the user turn is last, so mlx_lm's
+--mask-prompt offset overshot the true assistant start. The instructions now
+live in the user turn (see prompts.py), prepare_mlx_data.py verifies mask
+integrity, and run_with_nan_guard below aborts the run the moment a loss
+line reads nan/inf instead of letting it burn hours.
+
 Usage:
     python training/train_lora.py
 
@@ -43,6 +50,8 @@ huggingface.co/mistralai/Mistral-7B-Instruct-v0.3 and run
 """
 
 import argparse
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -86,9 +95,64 @@ def parse_args():
     return p.parse_args()
 
 
+# Matches mlx_lm.lora log lines such as "Iter 10: Train loss nan, ..." or
+# "Iter 1: Val loss nan, ...". Loss values that are NaN/inf never recover.
+NAN_PATTERN = re.compile(rb"loss\s+(nan|inf|-inf)\b", re.IGNORECASE)
+
+
 def run(cmd: list) -> None:
     print(f"\n$ {' '.join(cmd)}")
     subprocess.run(cmd, check=True)
+
+
+def run_with_nan_guard(cmd: list) -> None:
+    """Run cmd, echoing its output live, and abort immediately if the loss
+    becomes NaN/inf. Without this, mlx_lm.lora happily keeps 'training' for
+    hours on a poisoned run."""
+    print(f"\n$ {' '.join(cmd)}")
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
+    buf = b""
+    bad_line = None
+    try:
+        while True:
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            buf += chunk
+            *lines, buf = re.split(rb"[\r\n]", buf)
+            for line in lines:
+                if NAN_PATTERN.search(line):
+                    bad_line = line.decode(errors="replace").strip()
+                    break
+            if bad_line:
+                break
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+        raise
+
+    if bad_line:
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        raise SystemExit(
+            "\nABORTED: loss became NaN/inf, so this run is unrecoverable.\n"
+            f"  Offending log line: {bad_line}\n"
+            "  Likely causes: examples with zero trainable tokens (prompt mask "
+            "covering the whole sequence -- re-run data prep; its mask-integrity "
+            "check should catch this), a learning rate that is too high, or "
+            "fp16 overflow. Fix the cause and restart; do not resume this run."
+        )
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
 
 
 def main():
@@ -118,7 +182,7 @@ def main():
     else:
         print(f"Using existing quantized model at {quantized_dir}")
 
-    run([
+    run_with_nan_guard([
         sys.executable, "-m", "mlx_lm.lora",
         "--model", str(quantized_dir),
         "--train",
