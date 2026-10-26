@@ -10,8 +10,13 @@ venv/
 # Secrets / local env
 .env
 *.local
-data/*.jsonl
 eval/results
+*.log
+
+# Don't ignore certain files.
+data/train.jsonl
+data/eval.jsonl
+!training/logs/*.log
 
 
 # macOS
