@@ -27,7 +27,8 @@ from common import SCALAR_FIELDS, TEXT_FIELDS, parse_prediction, schema_ok
 LINE_MATCH_THRESHOLD = 0.7
 GROUNDED_THRESHOLD = 0.8
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.\-/][a-z0-9]+)*")
-_BULLET_RE = re.compile(r"^\s*(?:[-*•]+|\d+[.)])\s*")
+# (?!\d): the "2." in "2.5 times ULN" is part of a number, not list numbering.
+_BULLET_RE = re.compile(r"^\s*(?:[-*•]+|\d+[.)](?!\d))\s*")
 
 
 def tokens(text: str) -> list:

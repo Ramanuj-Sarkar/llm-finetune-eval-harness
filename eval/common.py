@@ -84,7 +84,9 @@ def _find_json_object(text: str):
     return None
 
 
-_BAD_ESCAPE_RE = re.compile(r'\\(?!["\\/bfnrtu])')
+# Matches a valid escape (kept, in group 1) or else a lone backslash. Consuming
+# valid escapes whole stops the second half of "\\" being read as a new escape.
+_ESCAPE_OR_BACKSLASH_RE = re.compile(r'(\\["\\/bfnrtu])|\\')
 
 
 def parse_prediction(raw: str, repair: bool = False):
@@ -94,7 +96,9 @@ def parse_prediction(raw: str, repair: bool = False):
     With repair=True, invalid backslash escapes (e.g. a copied '\\%' from the
     source text) are fixed before giving up; a repaired parse is 'lenient'."""
     text = (raw or "").strip()
-    texts = [text] + ([_BAD_ESCAPE_RE.sub(r"\\\\", text)] if repair else [])
+    texts = [text]
+    if repair:
+        texts.append(_ESCAPE_OR_BACKSLASH_RE.sub(lambda m: m.group(1) or r"\\", text))
     for n, t in enumerate(texts):
         try:
             obj = json.loads(t)
